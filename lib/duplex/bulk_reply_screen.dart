@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'assistant_screen.dart';
+import 'd3_motion.dart';
 import 'dx_api.dart';
 import 'motion.dart';
 import 'sheets.dart';
@@ -27,7 +28,8 @@ class _BulkReplyDraft {
   bool checked;
   bool editing = false;
 
-  bool get canSend => dto.status == 'READY' && dto.intentBucket != 'RISK' && ctrl.text.trim().isNotEmpty;
+  bool get isEditable => dto.status == 'READY' && dto.intentBucket != 'RISK';
+  bool get canSend => isEditable && ctrl.text.trim().isNotEmpty;
 }
 
 class DxBulkReplyScreen extends StatefulWidget {
@@ -68,7 +70,7 @@ class _DxBulkReplyScreenState extends State<DxBulkReplyScreen> {
   DxBatchJobDto? _job;
   Timer? _jobPollTimer;
 
-  late final String? _leaseId = widget.store.activeLineOrNull?.id;
+  late final String? _leaseId;
 
   static const _presets = [
     ('auto', '纯按上下文智能回复', 'Auto Context', ''),
@@ -79,6 +81,7 @@ class _DxBulkReplyScreenState extends State<DxBulkReplyScreen> {
   @override
   void initState() {
     super.initState();
+    _leaseId = widget.threads.firstOrNull?.leaseId ?? widget.store.activeLineOrNull?.id;
     final tierOf = <String, String>{for (final th in widget.threads) th.peer: dxClassifyLead(widget.store, th)};
     int rank(DxThread t) => switch (tierOf[t.peer]) { 'HOT' => 0, 'NORMAL' => 1, _ => 2 };
     _sortedThreads = List<DxThread>.of(widget.threads)..sort((a, b) => rank(a).compareTo(rank(b)));
@@ -519,14 +522,12 @@ class _DxBulkReplyScreenState extends State<DxBulkReplyScreen> {
                 ),
               ]),
               const SizedBox(height: 10),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(4),
-                child: LinearProgressIndicator(
-                  value: _genTotal == 0 ? null : (_genDone / _genTotal).clamp(0.0, 1.0),
-                  minHeight: 5,
-                  backgroundColor: c.field,
-                  valueColor: AlwaysStoppedAnimation(c.accent),
-                ),
+              DxMotionProgressBar(
+                value: _genTotal == 0 ? 0.12 : ((_genDone == 0 ? 0.14 : _genDone / _genTotal).clamp(0.0, 1.0)),
+                color: c.accent,
+                trackColor: c.field,
+                height: 6,
+                shimmer: true,
               ),
             ]),
           ),
@@ -654,7 +655,7 @@ class _DxBulkReplyScreenState extends State<DxBulkReplyScreen> {
             ),
           ),
         ],
-        if (item.canSend) ...[
+        if (item.isEditable) ...[
           const SizedBox(height: 8),
           if (item.editing)
             dxManusInput(
@@ -670,7 +671,14 @@ class _DxBulkReplyScreenState extends State<DxBulkReplyScreen> {
             Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(item.ctrl.text, style: DxType.body(c.ink, semi: true).copyWith(fontSize: 13.5)),
+                  Text(
+                    item.ctrl.text.trim().isNotEmpty
+                        ? item.ctrl.text
+                        : (zh ? '内容为空（点击右侧编辑重新输入）' : 'Empty draft — tap edit to write a reply'),
+                    style: item.ctrl.text.trim().isNotEmpty
+                        ? DxType.body(c.ink, semi: true).copyWith(fontSize: 13.5)
+                        : DxType.meta(c.inkMuted).copyWith(fontSize: 12),
+                  ),
                   if (d.backTranslationZh.isNotEmpty) ...[
                     const SizedBox(height: 3),
                     Text(d.backTranslationZh, style: DxType.meta(c.inkMuted).copyWith(fontSize: 11.5)),
@@ -727,14 +735,12 @@ class _DxBulkReplyScreenState extends State<DxBulkReplyScreen> {
               Text('${job.doneCount} / ${job.totalCount}', style: DxType.title(statusCol, mono: true)),
             ]),
             const SizedBox(height: 14),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(5),
-              child: LinearProgressIndicator(
-                value: job.progress,
-                minHeight: 7,
-                backgroundColor: c.field,
-                valueColor: AlwaysStoppedAnimation(statusCol),
-              ),
+            DxMotionProgressBar(
+              value: job.progress,
+              color: statusCol,
+              trackColor: c.field,
+              height: 7,
+              shimmer: !done && !paused,
             ),
             const SizedBox(height: 16),
             Row(children: [

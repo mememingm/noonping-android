@@ -496,21 +496,23 @@ Future<void> showDxLineSwitcherMorph(BuildContext context, DxStore store, DxColo
             ]),
           ),
         ),
-        Container(height: 1, margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 10), color: c.divider),
-        DxPress(
-          scale: 0.985,
-          onTap: () { HapticFeedback.selectionClick(); Navigator.pop(ctx); showDxBuyLineSheet(context, store, c); },
-          child: SizedBox(
-            height: 44,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                Row(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.add_rounded, size: 18, color: c.ink), const SizedBox(width: 8), Text(l.addNewLine, style: DxType.sub(c.ink, semi: true))]),
-                Text(l.fromPriceMonthly, style: DxType.meta(c.inkMuted, mono: true)),
-              ]),
+        if (!store.isTeamMember) ...[
+          Container(height: 1, margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 10), color: c.divider),
+          DxPress(
+            scale: 0.985,
+            onTap: () { HapticFeedback.selectionClick(); Navigator.pop(ctx); showDxBuyLineSheet(context, store, c); },
+            child: SizedBox(
+              height: 44,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                  Row(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.add_rounded, size: 18, color: c.ink), const SizedBox(width: 8), Text(l.addNewLine, style: DxType.sub(c.ink, semi: true))]),
+                  Text(l.fromPriceMonthly, style: DxType.meta(c.inkMuted, mono: true)),
+                ]),
+              ),
             ),
           ),
-        ),
+        ],
       ]),
     ),
   );
@@ -551,8 +553,13 @@ String _dxAreaLabel(DxAreaStockDto a, {required bool zh}) {
 // 4-Step Real Number Purchase Flow (Manus Full-Page Slide Route)
 // ============================================================================
 
-Future<void> showDxBuyLineSheet(BuildContext context, DxStore store, DxColors c) =>
-    Navigator.of(context).push<void>(DxSlideRoute<void>(builder: (_) => _DxBuyLineWizard(store: store, colors: c)));
+Future<void> showDxBuyLineSheet(BuildContext context, DxStore store, DxColors c) {
+  if (store.isTeamMember) {
+    DxToast.show(store.zh ? '团队账号由管理员统一分配号码' : 'Lines are assigned by your team administrator');
+    return Future.value();
+  }
+  return Navigator.of(context).push<void>(DxSlideRoute<void>(builder: (_) => _DxBuyLineWizard(store: store, colors: c)));
+}
 
 class _DxBuyLineWizard extends StatefulWidget {
   const _DxBuyLineWizard({required this.store, required this.colors});
@@ -565,7 +572,7 @@ class _DxBuyLineWizard extends StatefulWidget {
 
 class _DxBuyLineWizardState extends State<_DxBuyLineWizard> {
   int _step = 0, _stepDir = 1, _payStage = 0; // 0=idle, 1=submitting, 3=activated
-  bool _loading = true, _holdPurchased = false;
+  bool _loading = true, _holdPurchased = false, _mmsOnly = false;
   String? _error, _selectedArea, _pendingOrderKey;
   List<DxAreaStockDto> _areas = const [];
   List<DxCatalogNumberDto> _numbers = const [];
@@ -614,17 +621,19 @@ class _DxBuyLineWizardState extends State<_DxBuyLineWizard> {
     }
   }
 
-  Future<void> _loadNumbers({String digits = ''}) async {
+  Future<void> _loadNumbers({String digits = '', bool? mmsOnly}) async {
     final area = _selectedArea;
     if (area == null) return;
     final clean = digits.trim();
+    final onlyMms = mmsOnly ?? _mmsOnly;
+    final cacheKey = onlyMms ? '$area|mms' : area;
     if (clean.isEmpty) {
-      final cached = widget.store.peekCachedNumbers(area);
+      final cached = widget.store.peekCachedNumbers(cacheKey);
       if (cached != null) return setState(() { _numbers = cached; _selectedNumber = cached.isNotEmpty ? cached.first : null; _loading = false; _error = null; });
     }
     setState(() { _loading = true; _error = null; });
     try {
-      final list = await widget.store.loadNumbersForArea(area, digits: clean);
+      final list = await widget.store.loadNumbersForArea(area, digits: clean, mmsOnly: onlyMms);
       if (mounted) setState(() { _numbers = list; _selectedNumber = list.isNotEmpty ? list.first : null; _loading = false; });
     } catch (e) {
       if (mounted) setState(() { _error = dxErrorText(e, zh: widget.store.zh); _loading = false; });
@@ -859,27 +868,52 @@ class _DxBuyLineWizardState extends State<_DxBuyLineWizard> {
   Widget _buildNumberStep(DxStore store, DxColors c) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
     Padding(
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 10),
-      child: dxManusCard(
-        c,
-        SizedBox(
-          height: 46,
-          child: Padding(
-            padding: const EdgeInsets.only(left: 14, right: 8),
-            child: Row(children: [
-              Icon(Icons.search_rounded, size: 18, color: c.inkMuted), const SizedBox(width: 10),
-              Expanded(child: TextField(
-                controller: _digitsCtrl, keyboardType: TextInputType.number, style: DxType.body(c.ink).copyWith(fontFamily: 'JetBrainsMono'),
-                onSubmitted: (v) => _loadNumbers(digits: v),
-                decoration: InputDecoration(hintText: store.zh ? '搜尾号或数字（如 888）' : 'Filter digits (e.g. 888)', hintStyle: DxType.meta(c.inkFaint), border: InputBorder.none, isDense: true, contentPadding: EdgeInsets.zero),
-              )),
-              DxPress(
-                onTap: () => _loadNumbers(digits: _digitsCtrl.text),
-                child: Container(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6), decoration: dxBox(c.field, r: 9), child: Text(store.zh ? '筛选' : 'Search', style: DxType.meta(c.ink, semi: true))),
-              ),
-            ]),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        dxManusCard(
+          c,
+          SizedBox(
+            height: 46,
+            child: Padding(
+              padding: const EdgeInsets.only(left: 14, right: 8),
+              child: Row(children: [
+                Icon(Icons.search_rounded, size: 18, color: c.inkMuted), const SizedBox(width: 10),
+                Expanded(child: TextField(
+                  controller: _digitsCtrl, keyboardType: TextInputType.number, style: DxType.body(c.ink).copyWith(fontFamily: 'JetBrainsMono'),
+                  onSubmitted: (v) => _loadNumbers(digits: v),
+                  decoration: InputDecoration(hintText: store.zh ? '搜尾号或数字（如 888）' : 'Filter digits (e.g. 888)', hintStyle: DxType.meta(c.inkFaint), border: InputBorder.none, isDense: true, contentPadding: EdgeInsets.zero),
+                )),
+                DxPress(
+                  onTap: () => _loadNumbers(digits: _digitsCtrl.text),
+                  child: Container(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6), decoration: dxBox(c.field, r: 9), child: Text(store.zh ? '筛选' : 'Search', style: DxType.meta(c.ink, semi: true))),
+                ),
+              ]),
+            ),
           ),
         ),
-      ),
+        const SizedBox(height: 8),
+        Row(children: [
+          DxPress(
+            onTap: () {
+              final next = !_mmsOnly;
+              setState(() => _mmsOnly = next);
+              unawaited(_loadNumbers(digits: _digitsCtrl.text, mmsOnly: next));
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: _mmsOnly ? c.accent.withValues(alpha: 0.14) : c.field,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: _mmsOnly ? c.accent.withValues(alpha: 0.45) : c.rim),
+              ),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Icon(_mmsOnly ? Icons.check_circle_rounded : Icons.mms_outlined, size: 14, color: _mmsOnly ? c.accent : c.inkMuted),
+                const SizedBox(width: 6),
+                Text(store.zh ? '仅看支持彩信 (MMS)' : 'MMS-capable only', style: DxType.meta(_mmsOnly ? c.accent : c.inkSoft, semi: _mmsOnly)),
+              ]),
+            ),
+          ),
+        ]),
+      ]),
     ),
     Expanded(
       child: _numbers.isEmpty
@@ -905,6 +939,13 @@ class _DxBuyLineWizardState extends State<_DxBuyLineWizard> {
                         Text(store.zh ? '首期 ${item.firstDays ?? 30} 天 · ${dxUsd(item.fromPoints!)} 起' : '${item.firstDays ?? 30}d from ${dxUsd(item.fromPoints!)}', style: DxType.meta(c.inkMuted)),
                       ],
                     ])),
+                    if (item.mmsSupported == true) ...[
+                      _tag(store.zh ? '支持彩信' : 'MMS', c.accent, c.accent.withValues(alpha: 0.12)),
+                      const SizedBox(width: 8),
+                    ] else if (item.mmsSupported == false) ...[
+                      _tag(store.zh ? '仅短信' : 'SMS only', c.inkMuted, c.field),
+                      const SizedBox(width: 8),
+                    ],
                   ],
                 );
               },
@@ -983,8 +1024,13 @@ class _DxBuyLineWizardState extends State<_DxBuyLineWizard> {
 // Renewal Route & Orders / Wallet Ledger Page (Manus Full-Page Slide Route)
 // ============================================================================
 
-Future<void> showDxRenewSheet(BuildContext context, DxStore store, DxColors c, DxLine line) =>
-    Navigator.of(context).push<void>(DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: store, line: line)));
+Future<void> showDxRenewSheet(BuildContext context, DxStore store, DxColors c, DxLine line) {
+  if (store.isTeamMember) {
+    DxToast.show(store.zh ? '团队号码档位由管理员在后台统一配置' : 'Line tiers are managed by your team administrator');
+    return Future.value();
+  }
+  return Navigator.of(context).push<void>(DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: store, line: line)));
+}
 
 Future<void> showDxOrdersMorph(BuildContext context, DxStore store, DxColors c, Widget closedButton) =>
     Navigator.of(context).push<void>(DxSlideRoute<void>(builder: (_) => _DxOrdersPage(store: store, colors: c)));
@@ -1077,8 +1123,13 @@ Widget _ledgerRow(DxColors c, String title, String sub, String amt, {bool titleM
 // Live USDT TRC-20 & Stripe Card Top-Up (Manus Full-Page Slide Route)
 // ============================================================================
 
-Future<void> showDxTopupMorph(BuildContext context, DxStore store, DxColors c, Widget closedButton) =>
-    Navigator.of(context).push<void>(DxSlideRoute<void>(builder: (_) => _DxTopupSheet(store: store, colors: c)));
+Future<void> showDxTopupMorph(BuildContext context, DxStore store, DxColors c, Widget closedButton) {
+  if (store.isTeamMember) {
+    DxToast.show(store.zh ? '团队账号无需个人充值' : 'Team accounts do not require personal top-ups');
+    return Future.value();
+  }
+  return Navigator.of(context).push<void>(DxSlideRoute<void>(builder: (_) => _DxTopupSheet(store: store, colors: c)));
+}
 
 class _DxTopupSheet extends StatefulWidget {
   const _DxTopupSheet({required this.store, required this.colors});

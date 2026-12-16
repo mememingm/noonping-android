@@ -88,6 +88,13 @@ class _DxLineWorkspaceScreenState extends State<DxLineWorkspaceScreen> {
   void _onTapCompose(DxStore s, DxColors c, DxLine line) {
     if (line.isRecvOnly || !line.canSend) {
       HapticFeedback.selectionClick();
+      if (s.isTeamMember) {
+        DxToast.show(
+          s.zh ? '该号码尚未开通发信权限，请联系团队管理员在后台开通' : 'Sending is not enabled on this line — ask your team admin to activate a tier',
+          hold: const Duration(seconds: 4),
+        );
+        return;
+      }
       DxToast.show(
         line.isRecvOnly ? s.l.recvOnlyComposeTip : (s.zh ? '号码已到期或暂停，续租后即可发短信' : 'Line paused or expired · renew to send'),
         hold: const Duration(seconds: 4), actionLabel: line.isRecvOnly ? s.l.upgrade : s.l.renew,
@@ -116,14 +123,14 @@ class _DxLineWorkspaceScreenState extends State<DxLineWorkspaceScreen> {
       builder: (context, _) {
         final s = widget.store, c = DxColors.of(s.skyPalette.isLightUi), l = s.l, line = s.activeLineOrNull;
         final bot = MediaQuery.viewPaddingOf(context).bottom;
-        if (line == null) return _buildNoLineInbox(context, s, c, l, bot);
+        if (line == null) return !s.leasesVerified ? _buildLoadingInbox(context, s, c, l, bot) : _buildNoLineInbox(context, s, c, l, bot);
 
         return SafeArea(
           bottom: false,
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             _buildTopBar(context, s, c, l, line),
             _buildFilterStrip(s, c, l, line),
-            if (line.isExpiring && line.renewable) _buildExpiryPill(c, l, line),
+            if (!s.isTeamMember && line.isExpiring && line.renewable) _buildExpiryPill(c, l, line),
             Expanded(
               child: DxDuplexRefresh(
                 color: c.ink,
@@ -143,6 +150,58 @@ class _DxLineWorkspaceScreenState extends State<DxLineWorkspaceScreen> {
     );
   }
 
+  Widget _buildLoadingInbox(BuildContext context, DxStore s, DxColors c, DxL l, double bot) {
+    final err = !s.syncing ? s.lastError : null;
+    return SafeArea(
+      bottom: false,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+          child: SizedBox(height: 40, child: Row(children: [
+            Text(l.navInbox, style: DxType.title(c.ink)),
+          ])),
+        ),
+        Expanded(
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent, onLongPress: widget.onOpenSkyDial,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(16, 12, 16, DxSpace.dockScrollBottom(bot)),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                if (err != null)
+                  Container(
+                    padding: const EdgeInsets.all(20), decoration: _box(c.listSurface, 18),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(s.zh ? '暂时无法同步号码' : 'Could not sync lines', style: DxType.title(c.ink)),
+                      const SizedBox(height: 6),
+                      Text(err, style: DxType.body(c.inkSoft)),
+                      const SizedBox(height: 16),
+                      DxPress(
+                        scale: 0.97, onTap: () { HapticFeedback.selectionClick(); unawaited(s.refreshAll()); },
+                        child: Container(
+                          height: 46, padding: const EdgeInsets.symmetric(horizontal: 18), alignment: Alignment.center, decoration: _box(c.focalBg, 13),
+                          child: Text(s.zh ? '重新加载' : 'Retry', style: DxType.title(c.focalInk)),
+                        ),
+                      ),
+                    ]),
+                  )
+                else
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 24),
+                    decoration: _box(c.listSurface, 18),
+                    child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                      SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: c.inkSoft)),
+                      const SizedBox(width: 12),
+                      Text(s.zh ? '正在同步号码与消息…' : 'Syncing lines & messages…', style: DxType.body(c.inkSoft)),
+                    ]),
+                  ),
+              ]),
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+
   Widget _buildNoLineInbox(BuildContext context, DxStore s, DxColors c, DxL l, double bot) => SafeArea(
         bottom: false,
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -150,13 +209,14 @@ class _DxLineWorkspaceScreenState extends State<DxLineWorkspaceScreen> {
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
             child: SizedBox(height: 40, child: Row(children: [
               Text(l.navInbox, style: DxType.title(c.ink)), const Spacer(),
-              DxPress(
-                onTap: () { HapticFeedback.selectionClick(); showDxBuyLineSheet(context, s, c); },
-                child: Container(
-                  height: 36, padding: const EdgeInsets.symmetric(horizontal: 12), alignment: Alignment.center, decoration: _box(c.frost, DxRadius.pill),
-                  child: Row(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.add_rounded, size: 17, color: c.ink), const SizedBox(width: 4), Text(l.addNewLine, style: DxType.meta(c.ink, semi: true))]),
+              if (!s.isTeamMember)
+                DxPress(
+                  onTap: () { HapticFeedback.selectionClick(); showDxBuyLineSheet(context, s, c); },
+                  child: Container(
+                    height: 36, padding: const EdgeInsets.symmetric(horizontal: 12), alignment: Alignment.center, decoration: _box(c.frost, DxRadius.pill),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.add_rounded, size: 17, color: c.ink), const SizedBox(width: 4), Text(l.addNewLine, style: DxType.meta(c.ink, semi: true))]),
+                  ),
                 ),
-              ),
             ])),
           ),
           Expanded(
@@ -168,19 +228,33 @@ class _DxLineWorkspaceScreenState extends State<DxLineWorkspaceScreen> {
                   Container(
                     padding: const EdgeInsets.all(20), decoration: _box(c.listSurface, 18),
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text(s.zh ? '还没有美国号码' : 'No US number yet', style: DxType.title(c.ink)), const SizedBox(height: 6),
-                      Text(s.zh ? '挑选一个专属美国实体号，立刻开始双向收发短信与接收验证码。' : 'Pick a dedicated US number to send & receive SMS and verification codes.', style: DxType.body(c.inkSoft)),
-                      const SizedBox(height: 16),
-                      DxPress(
-                        scale: 0.97, onTap: () { HapticFeedback.selectionClick(); showDxBuyLineSheet(context, s, c); },
-                        child: Container(
-                          height: 46, padding: const EdgeInsets.symmetric(horizontal: 18), decoration: _box(c.focalBg, 13),
-                          child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                            Row(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.add_rounded, size: 20, color: c.focalInk), const SizedBox(width: 8), Text(l.addNewLine, style: DxType.title(c.focalInk))]),
-                            Text(l.fromPriceMonthly, style: DxType.meta(c.focalInk.withValues(alpha: 0.72), semi: true, mono: true)),
-                          ]),
-                        ),
+                      Text(s.isTeamMember ? (s.zh ? '等待管理员分配号码' : 'Waiting for assigned lines') : (s.zh ? '还没有美国号码' : 'No US number yet'), style: DxType.title(c.ink)), const SizedBox(height: 6),
+                      Text(
+                        s.isTeamMember
+                            ? (s.zh ? '当前团队账号尚未分配到号码，请联系老板在后台派号后点击刷新。' : 'No lines are assigned to your team account yet. Ask your admin to assign numbers, then refresh.')
+                            : (s.zh ? '挑选一个专属美区云端工作号码，立刻开始双向收发业务短信与客户沟通。' : 'Pick a dedicated US cloud business number to send & receive business SMS.'),
+                        style: DxType.body(c.inkSoft),
                       ),
+                      const SizedBox(height: 16),
+                      if (s.isTeamMember)
+                        DxPress(
+                          scale: 0.97, onTap: () { HapticFeedback.selectionClick(); unawaited(s.refreshAll()); },
+                          child: Container(
+                            height: 46, padding: const EdgeInsets.symmetric(horizontal: 18), alignment: Alignment.center, decoration: _box(c.focalBg, 13),
+                            child: Text(s.zh ? '刷新号码列表' : 'Refresh Lines', style: DxType.title(c.focalInk)),
+                          ),
+                        )
+                      else
+                        DxPress(
+                          scale: 0.97, onTap: () { HapticFeedback.selectionClick(); showDxBuyLineSheet(context, s, c); },
+                          child: Container(
+                            height: 46, padding: const EdgeInsets.symmetric(horizontal: 18), decoration: _box(c.focalBg, 13),
+                            child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                              Row(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.add_rounded, size: 20, color: c.focalInk), const SizedBox(width: 8), Text(l.addNewLine, style: DxType.title(c.focalInk))]),
+                              Text(l.fromPriceMonthly, style: DxType.meta(c.focalInk.withValues(alpha: 0.72), semi: true, mono: true)),
+                            ]),
+                          ),
+                        ),
                     ]),
                   ),
                 ]),
@@ -202,15 +276,15 @@ class _DxLineWorkspaceScreenState extends State<DxLineWorkspaceScreen> {
     );
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-      child: SizedBox(height: 40, child: Row(children: [
+      padding: const EdgeInsets.fromLTRB(16, 6, 14, 6),
+      child: SizedBox(height: 44, child: Row(children: [
         if (s.lines.length < 2)
           Expanded(child: Align(
             alignment: Alignment.centerLeft,
             child: DxPress(
               scale: 0.97, onTap: () => _copyLine(line),
               child: Container(
-                height: 40, padding: const EdgeInsets.symmetric(horizontal: 13),
+                height: 42, padding: const EdgeInsets.symmetric(horizontal: 13),
                 decoration: _box(c.frost, DxRadius.pill, _copiedLineFlash ? c.green.withValues(alpha: 0.55) : c.rim),
                 child: Row(mainAxisSize: MainAxisSize.min, children: [
                   dot, const SizedBox(width: 8), phone, const SizedBox(width: 8),
@@ -222,23 +296,33 @@ class _DxLineWorkspaceScreenState extends State<DxLineWorkspaceScreen> {
           ))
         else ...[
           Expanded(child: Align(alignment: Alignment.centerLeft, child: DxPress(scale: 0.97, onTap: () => showDxLineSwitcherMorph(context, s, c, switcherPill), child: switcherPill))),
-          const SizedBox(width: 8),
+          const SizedBox(width: 4),
           DxPress(
             scale: 0.93, onTap: () => _copyLine(line),
-            child: Container(
-              width: 38, height: 38, alignment: Alignment.center,
-              decoration: BoxDecoration(color: c.frost, shape: BoxShape.circle, border: Border.all(color: _copiedLineFlash ? c.green.withValues(alpha: 0.55) : c.rim)),
-              child: Icon(_copiedLineFlash ? Icons.check_rounded : Icons.copy_rounded, size: 15.5, color: _copiedLineFlash ? c.green : c.inkSoft),
+            child: SizedBox(
+              width: 44, height: 44,
+              child: Center(
+                child: Container(
+                  width: 38, height: 38, alignment: Alignment.center,
+                  decoration: BoxDecoration(color: c.frost, shape: BoxShape.circle, border: Border.all(color: _copiedLineFlash ? c.green.withValues(alpha: 0.55) : c.rim)),
+                  child: Icon(_copiedLineFlash ? Icons.check_rounded : Icons.copy_rounded, size: 15.5, color: _copiedLineFlash ? c.green : c.inkSoft),
+                ),
+              ),
             ),
           ),
         ],
-        const SizedBox(width: 8),
+        const SizedBox(width: 2),
         DxPress(
           scale: 0.93, onTap: () => _onTapCompose(s, c, line),
-          child: Container(
-            key: _composeBtnKey, width: 40, height: 40, alignment: Alignment.center,
-            decoration: BoxDecoration(color: c.frost, shape: BoxShape.circle, border: Border.all(color: c.rim)),
-            child: Icon(Icons.edit_outlined, size: 19, color: c.ink),
+          child: SizedBox(
+            width: 44, height: 44,
+            child: Center(
+              child: Container(
+                key: _composeBtnKey, width: 40, height: 40, alignment: Alignment.center,
+                decoration: BoxDecoration(color: c.frost, shape: BoxShape.circle, border: Border.all(color: c.rim)),
+                child: Icon(Icons.edit_outlined, size: 19, color: c.ink),
+              ),
+            ),
           ),
         ),
       ])),
@@ -292,6 +376,7 @@ class _DxLineWorkspaceScreenState extends State<DxLineWorkspaceScreen> {
 
   Widget _threadCard(DxStore s, DxColors c, DxL l, DxThread th) => _InboxThreadCard(
         key: ValueKey(th.id), thread: th, zh: s.zh, failedLabel: l.sendFailed, retryLabel: l.retry, colors: c,
+        draftText: s.draftForThread(th),
         aiSummary: s.aiSemiAuto ? s.cachedCopilotSummary(th) : null,
         onTapDown: () => s.prefetchThreadDetail(th), onTap: () => _openThread(th), onQuickRetry: () => _quickRetry(s, th),
       );
@@ -388,6 +473,8 @@ class _DxLineWorkspaceScreenState extends State<DxLineWorkspaceScreen> {
   Widget _buildFocalThreadCard(DxStore s, DxColors c, DxThread th) {
     final ai = s.aiSemiAuto ? s.cachedCopilotSummary(th) : null;
     final badge = ai != null ? dxCopilotBadge(ai, c, s.zh) : null;
+    final draft = s.draftForThread(th)?.trim();
+    final hasDraft = draft != null && draft.isNotEmpty;
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       _hookHeader(c, [
         if (th.unread) ...[Container(width: 6.5, height: 6.5, decoration: BoxDecoration(color: c.accent, shape: BoxShape.circle)), const SizedBox(width: 5)],
@@ -398,7 +485,17 @@ class _DxLineWorkspaceScreenState extends State<DxLineWorkspaceScreen> {
         child: Container(
           padding: const EdgeInsets.all(15), decoration: _box(c.frost, DxRadius.md, c.rim),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(th.preview(zh: s.zh), maxLines: 3, overflow: TextOverflow.ellipsis, style: DxType.body(th.lastIsFailed ? c.red : c.ink)),
+            if (hasDraft)
+              Text.rich(
+                TextSpan(children: [
+                  TextSpan(text: s.zh ? '[草稿] ' : '[Draft] ', style: DxType.body(c.amber, semi: true)),
+                  TextSpan(text: draft, style: DxType.body(c.ink)),
+                ]),
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+              )
+            else
+              Text(th.preview(zh: s.zh), maxLines: 3, overflow: TextOverflow.ellipsis, style: DxType.body(th.lastIsFailed ? c.red : c.ink)),
             if (ai != null && badge != null && ai.summaryZh.isNotEmpty) ...[
               const SizedBox(height: 8),
               Row(children: [
@@ -447,12 +544,13 @@ class _DxLineWorkspaceScreenState extends State<DxLineWorkspaceScreen> {
 class _InboxThreadCard extends StatelessWidget {
   const _InboxThreadCard({
     super.key, required this.thread, required this.zh, required this.failedLabel,
-    required this.retryLabel, required this.colors, this.aiSummary, this.onTapDown, required this.onTap, required this.onQuickRetry,
+    required this.retryLabel, required this.colors, this.draftText, this.aiSummary, this.onTapDown, required this.onTap, required this.onQuickRetry,
   });
   final DxThread thread;
   final bool zh;
   final String failedLabel, retryLabel;
   final DxColors colors;
+  final String? draftText;
   final DxCopilotSummaryDto? aiSummary;
   final VoidCallback? onTapDown;
   final VoidCallback onTap, onQuickRetry;
@@ -460,6 +558,8 @@ class _InboxThreadCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = colors, isFailed = thread.lastIsFailed, preview = thread.preview(zh: zh);
+    final draft = draftText?.trim();
+    final hasDraft = draft != null && draft.isNotEmpty;
     final ai = aiSummary;
     final badge = ai != null ? dxCopilotBadge(ai, c, zh) : null;
     return DxPress(
@@ -477,7 +577,17 @@ class _InboxThreadCard extends StatelessWidget {
               ],
             ]),
             const SizedBox(height: 3),
-            Text(isFailed ? '$failedLabel · $preview' : preview, maxLines: 1, overflow: TextOverflow.ellipsis, style: DxType.meta(isFailed ? c.red : c.inkMuted)),
+            if (hasDraft)
+              Text.rich(
+                TextSpan(children: [
+                  TextSpan(text: zh ? '[草稿] ' : '[Draft] ', style: DxType.meta(c.amber, semi: true)),
+                  TextSpan(text: draft, style: DxType.meta(c.ink)),
+                ]),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              )
+            else
+              Text(isFailed ? '$failedLabel · $preview' : preview, maxLines: 1, overflow: TextOverflow.ellipsis, style: DxType.meta(isFailed ? c.red : c.inkMuted)),
             if (ai != null && badge != null && ai.summaryZh.isNotEmpty) ...[
               const SizedBox(height: 5),
               Row(children: [

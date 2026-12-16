@@ -34,6 +34,7 @@ class DxChatScreen extends StatefulWidget {
 }
 
 class _DxChatScreenState extends State<DxChatScreen> {
+  late final String _draftKey = widget.store.draftKeyForThread(widget.thread.leaseId, widget.thread.peer);
   final _inputCtrl = TextEditingController(), _scrollCtrl = ScrollController();
   final _inputFocus = FocusNode();
   final _composerKey = GlobalKey(), _streamKey = GlobalKey(), _flyingTargetKey = GlobalKey();
@@ -83,6 +84,12 @@ class _DxChatScreenState extends State<DxChatScreen> {
     Native.setVoicePlayDoneListener((id) {
       if (mounted && _playingVoiceId == id) setState(() => _playingVoiceId = null);
     });
+    final savedDraft = widget.store.draftForThread(widget.thread);
+    if (savedDraft != null && savedDraft.trim().isNotEmpty) {
+      _inputCtrl.text = savedDraft;
+      _inputCtrl.selection = TextSelection.collapsed(offset: savedDraft.length);
+    }
+    _inputCtrl.addListener(_onDraftInputChanged);
     _prefillFromCacheSync();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scrollToBottom(false);
@@ -91,8 +98,15 @@ class _DxChatScreenState extends State<DxChatScreen> {
     });
   }
 
+  void _onDraftInputChanged() {
+    final text = _inputCtrl.text;
+    if (_aiAutoFilledText != null && text == _aiAutoFilledText) return;
+    widget.store.saveDraft(_draftKey, text);
+  }
+
   /// Synchronously populates cached AI reply before frame 0 so the slide-in transition has zero jump.
   void _prefillFromCacheSync() {
+    if (_inputCtrl.text.isNotEmpty) return;
     final s = widget.store, th = widget.thread;
     final line = s.lineForLease(th.leaseId);
     final canSend = line?.canSend == true && th.canReply && !th.stopped;
@@ -405,11 +419,14 @@ class _DxChatScreenState extends State<DxChatScreen> {
 
   void _showMmsVoiceUpgradeToast(DxLine? line) {
     final zh = widget.store.zh;
+    final team = widget.store.isTeamMember;
     DxToast.show(
-      zh ? '发送语音或上传音频需开通「彩信语音」或「全能通话」档' : 'Voice messages & audio upload require the MMS Voice or Voice Call tier',
+      team
+          ? (zh ? '该号码未开通彩信语音档，请联系团队管理员在后台开通' : 'MMS Voice is not enabled on this line — ask your team admin')
+          : (zh ? '发送语音或上传音频需开通「彩信语音」或「全能通话」档' : 'Voice messages & audio upload require the MMS Voice or Voice Call tier'),
       hold: const Duration(seconds: 4),
-      actionLabel: line != null ? (zh ? '去升级' : 'Upgrade') : null,
-      onAction: line == null
+      actionLabel: !team && line != null ? (zh ? '去升级' : 'Upgrade') : null,
+      onAction: team || line == null
           ? null
           : () => dxPushRoute<void>(context, DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: widget.store, line: line))),
     );
@@ -814,11 +831,14 @@ class _DxChatScreenState extends State<DxChatScreen> {
     final liveLine = widget.store.lineForLease(th.leaseId);
     if (liveLine == null) return;
     if (!liveLine.canVoiceCall) {
+      final team = widget.store.isTeamMember;
       DxToast.show(
-        zh ? '拨打电话需有效期内且为「全能通话」档' : 'Voice calls require an active Voice Call line',
+        team
+            ? (zh ? '该号码未开通语音通话档，请联系团队管理员在后台开通' : 'Voice calling is not enabled on this line — ask your team admin')
+            : (zh ? '拨打电话需有效期内且为「全能通话」档' : 'Voice calls require an active Voice Call line'),
         hold: const Duration(seconds: 4),
-        actionLabel: zh ? '去升级' : 'Upgrade',
-        onAction: () => dxPushRoute<void>(context, DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: widget.store, line: liveLine))),
+        actionLabel: team ? null : (zh ? '去升级' : 'Upgrade'),
+        onAction: team ? null : () => dxPushRoute<void>(context, DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: widget.store, line: liveLine))),
       );
       return;
     }
@@ -832,11 +852,14 @@ class _DxChatScreenState extends State<DxChatScreen> {
     final liveLine = widget.store.lineForLease(th.leaseId);
     if (liveLine == null) return;
     if (!liveLine.canVoiceCall) {
+      final team = widget.store.isTeamMember;
       DxToast.show(
-        zh ? '拨打电话需有效期内且为「全能通话」档' : 'Voice calls require an active Voice Call line',
+        team
+            ? (zh ? '该号码未开通语音通话档，请联系团队管理员在后台开通' : 'Voice calling is not enabled on this line — ask your team admin')
+            : (zh ? '拨打电话需有效期内且为「全能通话」档' : 'Voice calls require an active Voice Call line'),
         hold: const Duration(seconds: 4),
-        actionLabel: zh ? '去升级' : 'Upgrade',
-        onAction: () => dxPushRoute<void>(context, DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: widget.store, line: liveLine))),
+        actionLabel: team ? null : (zh ? '去升级' : 'Upgrade'),
+        onAction: team ? null : () => dxPushRoute<void>(context, DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: widget.store, line: liveLine))),
       );
       return;
     }
@@ -1035,6 +1058,10 @@ class _DxChatScreenState extends State<DxChatScreen> {
     if (_playingVoiceId != null) unawaited(Native.stopVoicePlay());
     Native.setVoicePlayDoneListener(null);
     widget.store.activeThreadVersion.removeListener(_onThreadUpdated);
+    _inputCtrl.removeListener(_onDraftInputChanged);
+    if (_aiAutoFilledText == null || _inputCtrl.text != _aiAutoFilledText) {
+      widget.store.saveDraft(_draftKey, _inputCtrl.text);
+    }
     _clearOverlays(); _pendingBubbleKeys.clear();
     widget.store.closeThreadDetail(widget.thread);
     _sendBtnCtrl.dispose(); _inputCtrl.dispose(); _inputFocus.dispose(); _scrollCtrl.dispose();
@@ -1351,13 +1378,38 @@ class _DxChatScreenState extends State<DxChatScreen> {
               valueListenable: _inputCtrl,
               builder: (_, val, _) {
                 final seg = smsSegmentInfo(val.text);
+                final fix = dxCheckSmartPunctuation(val.text);
+                final showRow = seg.showMeter || fix != null;
                 return Align(
                   alignment: Alignment.centerRight,
                   child: Padding(
-                    padding: EdgeInsets.only(right: 6, bottom: seg.showMeter ? 6 : 0),
+                    padding: EdgeInsets.only(right: 6, bottom: showRow ? 6 : 0),
                     child: AnimatedSize(
                       duration: const Duration(milliseconds: 160), curve: DxM.smooth, alignment: Alignment.bottomRight,
-                      child: seg.showMeter ? DxSegmentMeterPill(info: seg, colors: c, l: l) : const SizedBox.shrink(),
+                      child: showRow
+                          ? Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              alignment: WrapAlignment.end,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                if (fix != null)
+                                  DxSmartPunctuationPill(
+                                    fix: fix,
+                                    colors: c,
+                                    zh: s.zh,
+                                    onApply: (cleaned) {
+                                      _inputCtrl.value = TextEditingValue(
+                                        text: cleaned,
+                                        selection: TextSelection.collapsed(offset: cleaned.length),
+                                      );
+                                      if (_aiAutoFilledText != null) setState(() => _aiAutoFilledText = null);
+                                    },
+                                  ),
+                                if (seg.showMeter) DxSegmentMeterPill(info: seg, colors: c, l: l),
+                              ],
+                            )
+                          : const SizedBox.shrink(),
                     ),
                   ),
                 );

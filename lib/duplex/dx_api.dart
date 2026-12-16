@@ -23,7 +23,8 @@ String dxUuid4() {
 
 final _dxReNonDigit = RegExp(r'\D'), _dxReUsE164 = RegExp(r'^\+1[2-9]\d{2}[2-9]\d{6}$'),
     _dxRePhoneChars = RegExp(r'^[\d\s+()-]+$'), _dxReTrailingSlash = RegExp(r'/+$'),
-    _dxReDeviceId = RegExp(r'^[A-Za-z0-9_-]{8,128}$'), _dxReCjk = RegExp(r'[\u4e00-\u9fff]');
+    _dxReDeviceId = RegExp(r'^[A-Za-z0-9_-]{8,128}$'), _dxReCjk = RegExp(r'[\u4e00-\u9fff]'),
+    _dxReRawCode = RegExp(r'^[A-Z0-9_]+$');
 
 /// Validates and normalizes US phone input into E.164 (`+1[2-9]XX[2-9]XXXXXX`).
 String? dxNormalizeUsPhone(String raw) {
@@ -76,10 +77,16 @@ class DxUserDto {
   DxUserDto.fromJson(Map<String, dynamic> j)
       : id = _s(j['id']), publicNo = _pubNo(j['publicNo']), email = _s(j['email']), displayName = _s(j['displayName']),
         balanceCents = _i(j['pointsBalance'] ?? j['points']), bonusCents = _i(j['bonusBalance'] ?? j['bonus']),
-        role = _s(j['role'], 'BUYER'), authKind = _s(j['authKind'], 'LOCAL'), raw = j;
-  final String id, publicNo, email, displayName, role, authKind;
+        role = _s(j['role'], 'BUYER'), authKind = _s(j['authKind'], 'LOCAL'),
+        workspaceMode = _s(j['workspaceMode'], 'RETAIL'),
+        teamName = j['teamName'] as String?,
+        teamAgentId = j['teamAgentId'] as String?,
+        raw = j;
+  final String id, publicNo, email, displayName, role, authKind, workspaceMode;
+  final String? teamName, teamAgentId;
   final int balanceCents, bonusCents;
   final Map<String, dynamic> raw;
+  bool get isTeamMember => workspaceMode == 'TEAM_MEMBER';
   double get cashUsd => balanceCents / 100.0;
   double get bonusUsd => bonusCents / 100.0;
 }
@@ -205,10 +212,12 @@ class DxCatalogNumberDto {
   DxCatalogNumberDto.fromJson(Map<String, dynamic> j)
       : id = j['id'] as String, number = j['number'] as String, area = _s(j['area']),
         planDays = [for (final d in (j['planDays'] as List? ?? const [])) (d as num).toInt()],
-        firstDays = _iOr(j['firstDays']), fromPoints = _iOr(j['fromPoints']);
+        firstDays = _iOr(j['firstDays']), fromPoints = _iOr(j['fromPoints']),
+        mmsSupported = j['mmsSupported'] as bool?, voiceSupported = j['voiceSupported'] as bool?;
   final String id, number, area;
   final List<int> planDays;
   final int? firstDays, fromPoints;
+  final bool? mmsSupported, voiceSupported;
 }
 
 class DxPlanOptionDto {
@@ -314,7 +323,8 @@ class DxRechargeOverviewDto {
     final methods = _m(j['paymentMethods']);
     final fee = _m(j['stripeFee']);
     final usdtEnabled = (j['enabled'] == true) && (methods['usdt'] != false);
-    final stripeEnabled = (j['stripeAvailable'] == true) || (methods['stripe'] == true);
+    // Legacy Stripe card channel is permanently retired; keep disabled in client UI.
+    const stripeEnabled = false;
     final hasFee = j['stripeFee'] is Map<String, dynamic>;
     return DxRechargeOverviewDto._(
       enabled: usdtEnabled || stripeEnabled,
@@ -1010,8 +1020,14 @@ class DxApi {
 
   // ------------------------------------------------------------------ catalog, holds, orders & renewal
   Future<List<DxAreaStockDto>> areas() async => _ls((await _reqMap('GET', '/ownline/catalog/areas?country=us'))['areas'], DxAreaStockDto.fromJson);
-  Future<(List<DxCatalogNumberDto>, String?)> catalogNumbers({String? area, String digits = '', String? cursor}) async {
-    final q = <String, String>{'country': 'us', 'limit': '30', if (area != null && area.isNotEmpty) 'area': area, if (digits.isNotEmpty) 'digits': digits, 'cursor': ?cursor};
+  Future<(List<DxCatalogNumberDto>, String?)> catalogNumbers({String? area, String digits = '', String? cursor, bool mmsOnly = false}) async {
+    final q = <String, String>{
+      'country': 'us', 'limit': '30',
+      if (area != null && area.isNotEmpty) 'area': area,
+      if (digits.isNotEmpty) 'digits': digits,
+      if (mmsOnly) 'mmsOnly': 'true',
+      'cursor': ?cursor,
+    };
     final d = await _reqMap('GET', '/ownline/catalog/numbers?${Uri(queryParameters: q).query}');
     return (_ls(d['items'], DxCatalogNumberDto.fromJson), d['nextCursor'] as String?);
   }
@@ -1236,18 +1252,78 @@ const Map<String, (String, String)> _dxErrorMap = {
   'VOICE_NUMBER_NOT_ACTIVE': ('该号码当前语音通道未就绪', 'Number voice channel is not active'),
   'VOICE_NUMBER_SUSPENDED': ('该号码语音接入已被暂停', 'Voice access is currently suspended for this number'),
   'VOICE_REASSIGN_REVOKE_PENDING': ('前任终端正在释放中，请几秒后再试', 'Previous SIP binding is being revoked, retry shortly'),
+  'NUMBER_UPSTREAM_UNAVAILABLE': ('该号码当前在运营商侧暂时离线，恢复在线后即可使用；如持续离线请联系客服', 'This line is temporarily offline on the carrier; retry once back online or contact support'),
+  'VOICE_DISABLED': ('语音服务暂未开启，请稍后查看或联系客服', 'Voice service is currently disabled'),
+  'PC_VOICE_AUTH_FAILED': ('语音网关鉴权暂不可用，请稍后重试或联系客服', 'Voice gateway authorization failed, please retry later'),
+  'PC_VOICE_UNAVAILABLE': ('运营商语音服务暂时波动，请稍后重试', 'Carrier voice service is temporarily unavailable, please retry'),
+  'SIP_REVOCATION_PENDING': ('旧终端凭据正在释放中，请几秒后再试', 'Previous SIP credentials are being revoked, retry shortly'),
+  'PC_NUMBER_NOT_FOUND': ('运营商侧暂未找到该号码记录，请联系客服核查', 'Number not found on the carrier, please contact support'),
+  'PC_CONNECTION_REFRESHING': ('通道正在重新连接中，请几秒后再试', 'Carrier connection is refreshing, please retry in a moment'),
+  'PC_REAUTH_REQUIRED': ('通道授权已过期，请联系客服重新连接', 'Carrier authorization expired, please contact support'),
+  'PC_RESPONSE_INVALID': ('运营商返回状态异常，请稍后重试', 'Unexpected response from carrier, please retry'),
+  'AUTH_REQUIRED': ('请先登录后再操作', 'Please sign in to continue'),
+  'UNAUTHENTICATED': ('登录状态已过期，请重新登录', 'Your session has expired, please sign in again'),
+  'FORBIDDEN': ('你暂时没有权限执行该操作', 'You do not have permission for this action'),
+  'NOT_FOUND': ('未找到对应记录，请刷新后重试', 'Record not found, please refresh and retry'),
+  'INTERNAL_ERROR': ('服务暂时开了小差，请稍后重试', 'Service hit a temporary issue, please retry shortly'),
+  'MEMBER_DISABLED': ('你的团队成员账号已被停用，请联系团队管理员', 'Your team member access is disabled, contact your admin'),
+  'USER_DISABLED': ('当前账号已停用，如有疑问请联系客服', 'This account is disabled, contact support for help'),
+  'EMAIL_CHANGE_UNAVAILABLE': ('当前账号暂不支持修改邮箱', 'Email change is not available for this account'),
+  'LEASE_NOT_HOLDABLE': ('该号码当前无法锁定，请换一个号码', 'This number cannot be held right now, pick another'),
+  'NO_AVAILABLE_NUMBERS': ('当前暂无可用号码，请稍后再来看看', 'No numbers available right now, check back soon'),
+  'NO_ELIGIBLE_NUMBERS': ('当前没有符合条件的号码', 'No eligible numbers found'),
+  'TIER_SOLD_OUT': ('该档位号码已售罄，请稍后再试或切换档位', 'This tier is currently sold out'),
+  'PACK_UNAVAILABLE': ('该套餐暂不可购，请换一档', 'This pack is currently unavailable'),
+  'PURCHASE_UNAVAILABLE': ('当前暂不支持购买，请稍后再试', 'Purchasing is temporarily unavailable'),
+  'PURCHASE_RESULT_UNKNOWN': ('订单状态确认中，请稍候刷新查看，勿重复下单', 'Order status is confirming; refresh shortly before retrying'),
+  'QUOTA_UNAVAILABLE': ('暂时无法查询剩余额度，请稍后重试', 'Could not check remaining quota right now'),
+  'MMS_MEDIA_QUOTA_EXCEEDED': ('彩信附件发送额度已用完，请稍后再试或升级档位', 'MMS media quota reached'),
+  'MMS_MEDIA_URL_INVALID': ('彩信附件无效，请重新选择文件', 'Invalid MMS attachment, please choose the file again'),
+  'MMS_BINDING_UNAVAILABLE': ('当前号码暂未开通彩信通道', 'MMS channel is unavailable on this number'),
+  'MMS_DELIVERY_UNAVAILABLE': ('彩信通道暂时不可用，请稍后重试', 'MMS delivery is temporarily unavailable, please retry'),
+  'IMAGE_TOO_LARGE': ('图片文件过大，请压缩后再试', 'Image file is too large'),
+  'UNSUPPORTED_IMAGE': ('不支持的图片格式，请换用 JPG 或 PNG', 'Unsupported image format, use JPG or PNG'),
+  'BATCH_JOB_LIMIT': ('当前进行中的群发任务已达上限，请等待完成后再建', 'Active batch job limit reached; wait for current jobs to finish'),
+  'BATCH_JOB_NOT_FOUND': ('未找到该群发任务，可能已结束或被移除', 'Batch job not found'),
+  'OUTBOUND_NOT_FOUND': ('未找到这条发送记录', 'Outbound message record not found'),
+  'OUTBOUND_NOT_CANCELLABLE': ('这条消息已经发出，无法取消', 'This message has already been sent and cannot be cancelled'),
+  'OUTBOUND_NOT_RETRYABLE': ('这条消息当前无法重试发送', 'This message cannot be retried right now'),
+  'TRIAL_NOT_ELIGIBLE': ('当前账号不符合免费试用条件', 'This account is not eligible for a free trial'),
+  'TRIAL_SOLD_OUT': ('免费试用名额已领完', 'Free trial slots are currently sold out'),
+  'TRIAL_TODAY_SOLD_OUT': ('今日免费试用名额已领完，明天再来试试', 'Today’s free trial slots are full; try again tomorrow'),
+  'TRIAL_DEVICE_USED': ('这台设备已经领取过免费试用了', 'A free trial has already been claimed on this device'),
+  'TRIAL_NETWORK_LIMIT': ('当前网络环境今日试用次数已达上限', 'Too many trial claims from this network today'),
+  'GIFT_CODE_EXPIRED': ('这个兑换码已过期', 'This gift code has expired'),
+  'GIFT_CODE_USED': ('这个兑换码已被使用过了', 'This gift code has already been used'),
+  'GIFT_CODE_ALREADY_REDEEMED': ('你已经兑换过这个礼包了', 'You have already redeemed this gift code'),
+  'GIFT_CODE_DEVICE_USED': ('这台设备已使用过同类兑换码', 'This device has already redeemed a code from this batch'),
+  'GIFT_CODE_LOCKED': ('兑换码验证失败次数过多，请稍后再试', 'Gift code temporarily locked, try again later'),
+  'GIFT_CODE_TAKEN': ('这个兑换码刚被他人领走了', 'This gift code was just claimed'),
   'COPILOT_TIMEOUT': ('AI 副驾响应超时，请稍后重试', 'AI Copilot timed out, please retry'),
   'COPILOT_UNAVAILABLE': ('AI 副驾服务暂不可用，请稍后重试', 'AI Copilot is temporarily unavailable'),
   'COPILOT_INVALID_OUTPUT': ('AI 副驾生成结果异常，请重试一次', 'AI Copilot returned an unexpected result, please retry'),
   'FEEDBACK_TOO_MANY': ('今天发的反馈有点多了，明天再来吧', 'Too many feedback submissions today — try again tomorrow'),
+  'TEAM_MANAGED_ACCOUNT': ('该账号由团队管理员统一管理，不支持个人买号或充值', 'This team account is managed by your workspace owner'),
+  'TEAM_SUSPENDED': ('所属团队工作区已暂停，请联系团队管理员', 'Your team workspace is currently suspended'),
+  'LOGIN_ID_EXISTS': ('该登录账号已被使用', 'This login ID is already in use'),
 };
 
-/// Translates every Duplex / OwnLine / network error into clear user copy.
+/// Translates every Duplex / OwnLine / network error into clear user copy without exposing raw backend error codes.
 String dxErrorText(Object e, {required bool zh}) {
   if (e is DxSessionChanged) return zh ? '登录状态已变化，请重试' : 'Session changed, please try again';
   if (e is! DxApiError) return zh ? '出了点问题，请稍后重试' : 'Something went wrong, please try again';
   final hit = _dxErrorMap[e.code];
   if (hit != null) return zh ? hit.$1 : hit.$2;
-  if (zh && !_dxReCjk.hasMatch(e.message)) return '操作未能完成，请稍后重试（${e.code}）';
-  return e.message;
+  if (e.status >= 500) {
+    return zh ? '服务暂时繁忙，请稍后重试' : 'Service is temporarily busy, please try again shortly';
+  }
+  final msg = e.message.trim();
+  if (zh) {
+    if (_dxReCjk.hasMatch(msg)) return msg;
+    return '操作未能完成，请稍后重试；如多次出现请联系客服';
+  }
+  if (msg.isEmpty || _dxReRawCode.hasMatch(msg)) {
+    return 'Could not complete this action. Please try again or contact support.';
+  }
+  return msg;
 }
